@@ -109,18 +109,6 @@
   <!-- Controls -->
   <div class="controls">
     <div class="panel">
-      <h2>Identity &amp; Tags</h2>
-      <div class="row">
-        <div><label>Service</label><input type="text" id="service"></div>
-        <div><label>Env</label><input type="text" id="env"></div>
-      </div>
-      <label>Hostname</label><input type="text" id="hostname">
-      <label>Custom tags (key:value, comma-separated)</label>
-      <input type="text" id="tags" placeholder="team:platform,region:us-east-1">
-      <div class="hint">Emitted as Datadog <code>ddtags</code> on every log line.</div>
-    </div>
-
-    <div class="panel">
       <h2>Log destination (agent)</h2>
       <div class="sub">
         <label><input type="radio" name="dest" value="standard" checked> Standard Datadog intake</label>
@@ -152,23 +140,6 @@
         <code>make apply-destination</code>
       </div>
       <div class="hint">Destination is an agent setting read at startup — a restart is required to apply.</div>
-    </div>
-
-    <div class="panel">
-      <h2>Rate</h2>
-      <label>Logs per second</label>
-      <input type="number" id="rate" min="0" max="5000" step="0.5">
-      <div class="hint">0 pauses output without stopping the generator.</div>
-    </div>
-
-    <div class="panel">
-      <h2>Level distribution (relative weights)</h2>
-      <div id="weights"></div>
-    </div>
-
-    <div class="panel">
-      <h2>Scenarios</h2>
-      <div id="scenarios"></div>
     </div>
 
     <div class="panel" id="customPanel">
@@ -207,7 +178,36 @@
         A value that is exactly one token keeps its native type.
       </div>
       <div class="hint">Data is emitted verbatim. Rate, start/stop and burst still apply.</div>
-      <div class="bypass-note">⚠ Custom mode is ON — Tags, Level distribution and Scenarios above are bypassed.</div>
+      <div class="bypass-note">⚠ Custom mode is ON — Identity &amp; Tags, Level distribution and Scenarios are bypassed.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Identity &amp; Tags</h2>
+      <div class="row">
+        <div><label>Service</label><input type="text" id="service"></div>
+        <div><label>Env</label><input type="text" id="env"></div>
+      </div>
+      <label>Hostname</label><input type="text" id="hostname">
+      <label>Custom tags (key:value, comma-separated)</label>
+      <input type="text" id="tags" placeholder="team:platform,region:us-east-1">
+      <div class="hint">Emitted as Datadog <code>ddtags</code> on every log line.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Rate</h2>
+      <label>Logs per second</label>
+      <input type="number" id="rate" min="0" max="5000" step="0.5">
+      <div class="hint">0 pauses output without stopping the generator.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Level distribution (relative weights)</h2>
+      <div id="weights"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Scenarios</h2>
+      <div id="scenarios"></div>
     </div>
 
     <div class="btn-row">
