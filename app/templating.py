@@ -117,3 +117,45 @@ def resolve_structure(obj):
 
 def has_tokens(s):
     return bool(_TOKEN.search(s))
+
+
+def quote_bare_tokens(text):
+    """Wrap bare (unquoted) `{{token}}` occurrences in JSON text with quotes.
+
+    Authors reaching for a native-typed value naturally write the token without
+    quotes (`"latency_ms": {{int:1-100}}`), which is not valid JSON. Quoting such
+    tokens turns the text into valid JSON whose values are whole-token strings —
+    and `resolve_value` restores the native type on every emit, so the two forms
+    behave identically. Tokens already inside a JSON string are left untouched.
+    """
+    out = []
+    i, n = 0, len(text)
+    in_str = escape = False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if escape:
+                escape = False
+            elif c == "\\":
+                escape = True
+            elif c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+            continue
+        if text.startswith("{{", i):
+            end = text.find("}}", i + 2)
+            if end != -1:
+                token = text[i:end + 2]
+                if _FULL.match(token):
+                    out.append('"' + token + '"')
+                    i = end + 2
+                    continue
+        out.append(c)
+        i += 1
+    return "".join(out)

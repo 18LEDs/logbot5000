@@ -132,9 +132,11 @@ facets, parsers, and log-based metrics. Works in both JSON and raw formats.
 | `{{bool}}` | `true` / `false` |
 
 In **JSON**, a value that is *exactly one token* keeps its native type — so
-`"latency": "{{int:1-9}}"` emits a JSON number, not a string. A token inside a
-larger string is interpolated as text (`"req-{{hex:6}}"`). Unknown/malformed
-tokens are left untouched so typos are visible.
+`"latency": "{{int:1-9}}"` emits a JSON number, not a string. You can also write
+such a token **unquoted** (`"latency": {{int:1-9}}`); it is accepted and behaves
+identically. A token inside a larger string is interpolated as text
+(`"req-{{hex:6}}"`). Unknown/malformed tokens are left untouched so typos are
+visible.
 
 ```json
 {"level":"{{choice:info,error}}","user_id":"{{int:1-9999}}","trace_id":"{{uuid}}","latency_ms":"{{float:0-500}}"}

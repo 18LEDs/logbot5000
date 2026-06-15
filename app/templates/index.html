@@ -175,7 +175,8 @@
         <code>{{uuid}}</code> <code>{{int:1-9999}}</code> <code>{{float:0-500}}</code>
         <code>{{choice:a,b,c}}</code> <code>{{now}}</code> <code>{{epoch_ms}}</code>
         <code>{{ip}}</code> <code>{{hex:8}}</code> <code>{{bool}}</code>.
-        A value that is exactly one token keeps its native type.
+        A value that is exactly one token keeps its native type — and you can
+        write it unquoted (<code>"latency": {{int:1-9}}</code>) for a JSON number.
       </div>
       <div class="hint">Data is emitted verbatim. Rate, start/stop and burst still apply.</div>
       <div class="bypass-note">⚠ Custom mode is ON — Identity &amp; Tags, Level distribution and Scenarios are bypassed.</div>
