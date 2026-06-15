@@ -85,6 +85,12 @@
   .sub label { margin: 0; display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .bypass-note { display: none; font-size: 11px; color: var(--warn); margin-top: 8px; }
   .panel.custom-on .bypass-note { display: block; }
+  select { padding: 6px 8px; background: #0f1117; border: 1px solid var(--border);
+    border-radius: 6px; color: var(--text); font-size: 12px; }
+  select:focus { outline: none; border-color: var(--accent); }
+  .tmpl-help code { background: #0f1117; border: 1px solid var(--border); border-radius: 4px;
+    padding: 1px 4px; font-size: 10px; white-space: nowrap; }
+  .tmpl-help { line-height: 1.9; }
 </style>
 </head>
 <body>
@@ -127,27 +133,41 @@
     </div>
 
     <div class="panel" id="customPanel">
-      <h2>Custom payload (pipeline / processor testing)</h2>
+      <h2>Custom data (pipeline / processor testing)</h2>
       <div class="toggle">
         <input type="checkbox" id="useCustom">
-        <span class="name">Emit this exact JSON instead of generated logs</span>
+        <span class="name">Emit this exact data instead of generated logs</span>
       </div>
-      <textarea id="customPayload" spellcheck="false"
-        placeholder='Paste a JSON object, a JSON array of objects, or one JSON object per line (NDJSON). Example:
-
-{"level":"error","message":"payment declined","customer_id":42,"region":"emea"}
-{"level":"info","message":"order shipped","order_id":"ord_991"}'></textarea>
+      <div class="sub">
+        <label><input type="radio" name="format" value="json" checked> JSON</label>
+        <label><input type="radio" name="format" value="raw"> Raw text</label>
+      </div>
+      <textarea id="customPayload" spellcheck="false"></textarea>
       <div class="valid-msg" id="validMsg"></div>
       <div class="sub">
         <label><input type="radio" name="order" value="sequential" checked> Sequential</label>
         <label><input type="radio" name="order" value="random"> Random</label>
+        <label><input type="checkbox" id="templating" checked> Resolve {{templates}}</label>
       </div>
-      <div class="sub">
+      <div class="sub" id="jsonOnly">
         <label><input type="checkbox" id="refreshTs" checked> Refresh timestamp field:</label>
-        <input type="text" id="tsField" value="timestamp" style="width:130px">
+        <input type="text" id="tsField" value="timestamp" style="width:120px">
       </div>
-      <div class="hint">Payloads are emitted verbatim (only the timestamp field is refreshed, if enabled).
-        Rate, start/stop and burst still apply.</div>
+      <div class="sub" id="rawOnly" style="display:none">
+        <label>Record separator:</label>
+        <select id="rawSep">
+          <option value="newline">One per line</option>
+          <option value="blank">Blank line (multi-line records)</option>
+        </select>
+      </div>
+      <div class="hint tmpl-help" id="tmplHelp">
+        Templates resolve fresh per log:
+        <code>{{uuid}}</code> <code>{{int:1-9999}}</code> <code>{{float:0-500}}</code>
+        <code>{{choice:a,b,c}}</code> <code>{{now}}</code> <code>{{epoch_ms}}</code>
+        <code>{{ip}}</code> <code>{{hex:8}}</code> <code>{{bool}}</code>.
+        A value that is exactly one token keeps its native type.
+      </div>
+      <div class="hint">Data is emitted verbatim. Rate, start/stop and burst still apply.</div>
       <div class="bypass-note">⚠ Custom mode is ON — Tags, Level distribution and Scenarios above are bypassed.</div>
     </div>
 
@@ -221,20 +241,48 @@ async function loadConfig() {
     $('scenarios').appendChild(lbl);
   });
 
-  // custom payload
-  $('useCustom').checked = c.mode === 'custom';
-  if (c.custom_payloads && c.custom_payloads.length) {
+  // custom data
+  $('useCustom').checked = c.mode === 'custom' || c.mode === 'raw';
+  const fmt = c.custom_format || 'json';
+  document.querySelector(`input[name=format][value="${fmt}"]`).checked = true;
+  if (fmt === 'raw') {
+    const sep = c.raw_separator === 'blank' ? '\n\n' : '\n';
+    $('customPayload').value = (c.raw_lines || []).join(sep);
+  } else if (c.custom_payloads && c.custom_payloads.length) {
     $('customPayload').value = JSON.stringify(c.custom_payloads, null, 2);
   }
   document.querySelector(`input[name=order][value="${c.custom_order}"]`).checked = true;
+  $('templating').checked = c.custom_templating;
   $('refreshTs').checked = c.custom_refresh_ts;
   $('tsField').value = c.custom_ts_field;
+  $('rawSep').value = c.raw_separator || 'newline';
   syncCustomUI();
   validatePayload();
 }
 
+function currentFormat() {
+  return document.querySelector('input[name=format]:checked').value;
+}
+
+const PLACEHOLDER_JSON =
+`Paste a JSON object, a JSON array, or one object per line (NDJSON). Example:
+
+{"level":"error","message":"payment declined","customer_id":"{{int:1-9999}}","region":"{{choice:emea,amer,apac}}"}
+{"level":"info","message":"order shipped","order_id":"ord_{{hex:8}}","trace_id":"{{uuid}}"}`;
+
+const PLACEHOLDER_RAW =
+`One raw line per record (or blank-line separated for multi-line). Example:
+
+Jun 14 22:03:11 web-01 nginx: 10.2.4.{{int:1-254}} GET /api/v1/orders 200
+ERROR DatabaseTimeout after 30s host={{ip}} req={{hex:6}}
+{this is deliberately broken json to test parser fallbacks`;
+
 function syncCustomUI() {
   $('customPanel').classList.toggle('custom-on', $('useCustom').checked);
+  const raw = currentFormat() === 'raw';
+  $('jsonOnly').style.display = raw ? 'none' : '';
+  $('rawOnly').style.display = raw ? '' : 'none';
+  $('customPayload').placeholder = raw ? PLACEHOLDER_RAW : PLACEHOLDER_JSON;
 }
 
 let validateTimer = null;
@@ -245,9 +293,10 @@ async function validatePayload() {
   try {
     const r = await fetch('/api/validate', { method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ custom_payloads: raw }) });
+      body: JSON.stringify({ custom_payloads: raw, custom_format: currentFormat(),
+                             raw_separator: $('rawSep').value }) });
     const d = await r.json();
-    if (d.valid) { el.textContent = `✓ ${d.count} payload(s) parsed`; el.className = 'valid-msg ok'; }
+    if (d.valid) { el.textContent = `✓ ${d.count} ${d.unit}(s) parsed`; el.className = 'valid-msg ok'; }
     else { el.textContent = '✗ ' + d.error; el.className = 'valid-msg err'; }
   } catch (e) { /* ignore */ }
 }
@@ -262,14 +311,18 @@ function gather() {
     const [k, ...rest] = p.split(':');
     if (k && k.trim() && rest.length) tags[k.trim()] = rest.join(':').trim();
   });
+  const fmt = currentFormat();
+  const mode = $('useCustom').checked ? (fmt === 'raw' ? 'raw' : 'custom') : 'auto';
   return {
     service: $('service').value, env: $('env').value, hostname: $('hostname').value,
     rate_per_sec: Number($('rate').value), tags, level_weights: weights, scenarios,
-    mode: $('useCustom').checked ? 'custom' : 'auto',
+    mode, custom_format: fmt,
     custom_payloads: $('customPayload').value,
     custom_order: document.querySelector('input[name=order]:checked').value,
+    custom_templating: $('templating').checked,
     custom_refresh_ts: $('refreshTs').checked,
     custom_ts_field: $('tsField').value || 'timestamp',
+    raw_separator: $('rawSep').value,
   };
 }
 
@@ -292,6 +345,9 @@ function flash(msg, isErr) {
 }
 
 $('useCustom').addEventListener('change', syncCustomUI);
+document.querySelectorAll('input[name=format]').forEach(el =>
+  el.addEventListener('change', () => { syncCustomUI(); validatePayload(); }));
+$('rawSep').addEventListener('change', validatePayload);
 $('customPayload').addEventListener('input', () => {
   clearTimeout(validateTimer); validateTimer = setTimeout(validatePayload, 350);
 });

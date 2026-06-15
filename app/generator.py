@@ -15,6 +15,7 @@ from collections import deque
 from datetime import datetime, timezone
 
 from scenarios import SCENARIOS
+from templating import interpolate, resolve_structure
 
 LEVELS = ["debug", "info", "warning", "error", "critical"]
 # Datadog "status" reserved attribute mapping.
@@ -68,14 +69,22 @@ class Config:
         }))
         # Enabled scenario names.
         self.scenarios = list(env_defaults.get("scenarios", list(SCENARIOS.keys())))
-        # --- Custom-payload mode (for pipeline / processor testing) ---
-        # When mode == "custom" and custom_payloads is non-empty, those exact
-        # JSON objects are emitted instead of auto-generated scenario logs.
-        self.mode = env_defaults.get("mode", "auto")  # "auto" | "custom"
+        # --- Custom-data mode (for pipeline / processor testing) ---
+        # mode == "custom": emit the exact JSON objects in custom_payloads.
+        # mode == "raw":    emit the exact text records in raw_lines (non-JSON).
+        # Either way, scenario/level/tag controls are bypassed.
+        self.mode = env_defaults.get("mode", "auto")  # "auto" | "custom" | "raw"
         self.custom_payloads = list(env_defaults.get("custom_payloads", []))
         self.custom_order = env_defaults.get("custom_order", "sequential")  # | "random"
         self.custom_refresh_ts = env_defaults.get("custom_refresh_ts", True)
         self.custom_ts_field = env_defaults.get("custom_ts_field", "timestamp")
+        # Resolve {{tokens}} on each emit (applies to both custom and raw).
+        self.custom_templating = env_defaults.get("custom_templating", True)
+        # Remembered UI format ("json" | "raw") so the panel round-trips.
+        self.custom_format = env_defaults.get("custom_format", "json")
+        # Raw-mode records and how the textarea was split into them.
+        self.raw_lines = list(env_defaults.get("raw_lines", []))
+        self.raw_separator = env_defaults.get("raw_separator", "newline")  # | "blank"
 
     def snapshot(self):
         with self._lock:
@@ -93,6 +102,10 @@ class Config:
                 "custom_order": self.custom_order,
                 "custom_refresh_ts": self.custom_refresh_ts,
                 "custom_ts_field": self.custom_ts_field,
+                "custom_templating": self.custom_templating,
+                "custom_format": self.custom_format,
+                "raw_lines": list(self.raw_lines),
+                "raw_separator": self.raw_separator,
             }
 
     def update(self, data):
@@ -116,7 +129,7 @@ class Config:
             if "scenarios" in data and isinstance(data["scenarios"], list):
                 valid = [s for s in data["scenarios"] if s in SCENARIOS]
                 self.scenarios = valid or list(SCENARIOS.keys())
-            if "mode" in data and data["mode"] in ("auto", "custom"):
+            if "mode" in data and data["mode"] in ("auto", "custom", "raw"):
                 self.mode = data["mode"]
             if "custom_payloads" in data and isinstance(data["custom_payloads"], list):
                 # Keep only JSON objects (dicts); ignore anything else.
@@ -127,6 +140,14 @@ class Config:
                 self.custom_refresh_ts = bool(data["custom_refresh_ts"])
             if "custom_ts_field" in data:
                 self.custom_ts_field = str(data["custom_ts_field"])[:128] or "timestamp"
+            if "custom_templating" in data:
+                self.custom_templating = bool(data["custom_templating"])
+            if "custom_format" in data and data["custom_format"] in ("json", "raw"):
+                self.custom_format = data["custom_format"]
+            if "raw_lines" in data and isinstance(data["raw_lines"], list):
+                self.raw_lines = [str(x) for x in data["raw_lines"]]
+            if "raw_separator" in data and data["raw_separator"] in ("newline", "blank"):
+                self.raw_separator = data["raw_separator"]
         return self.snapshot()
 
 
@@ -154,11 +175,20 @@ class GeneratorThread(threading.Thread):
         return ",".join(tags)
 
     def _emit(self, cfg):
-        """Emit one log line, from a custom payload or an auto-generated scenario."""
+        """Emit one log line, from custom data or an auto-generated scenario."""
         if cfg["mode"] == "custom" and cfg["custom_payloads"]:
             self._emit_custom(cfg)
+        elif cfg["mode"] == "raw" and cfg["raw_lines"]:
+            self._emit_raw(cfg)
         else:
             self._emit_scenario(cfg)
+
+    def _next_index(self, n):
+        """Round-robin cursor shared by custom/raw sequential emission."""
+        with self._idx_lock:
+            i = self._custom_idx % n
+            self._custom_idx += 1
+            return i
 
     def _emit_scenario(self, cfg):
         active = [s for s in cfg["scenarios"] if s in SCENARIOS]
@@ -192,21 +222,22 @@ class GeneratorThread(threading.Thread):
         self._write(record, level, scenario_name, message)
 
     def _emit_custom(self, cfg):
-        """Emit a user-supplied JSON object verbatim (for pipeline/processor testing).
+        """Emit a user-supplied JSON object (for pipeline/processor testing).
 
-        The payload is emitted as-is; only an optional timestamp field is
-        refreshed so the log lands in the current time window. None of the
-        scenario/level/tag controls are applied — you get exactly what you typed.
+        {{tokens}} are resolved per emit (when templating is on), then an
+        optional timestamp field is refreshed so the log lands in the current
+        time window. None of the scenario/level/tag controls are applied — you
+        get exactly the shape you typed.
         """
         payloads = cfg["custom_payloads"]
         if cfg["custom_order"] == "random":
             payload = random.choice(payloads)
         else:
-            with self._idx_lock:
-                payload = payloads[self._custom_idx % len(payloads)]
-                self._custom_idx += 1
+            payload = payloads[self._next_index(len(payloads))]
 
-        record = dict(payload)  # shallow copy so we don't mutate the config
+        # resolve_structure returns a fresh object; dict() copies when templating
+        # is off so we never mutate the stored template.
+        record = resolve_structure(payload) if cfg["custom_templating"] else dict(payload)
         if cfg["custom_refresh_ts"]:
             record[cfg["custom_ts_field"]] = datetime.now(timezone.utc).isoformat()
 
@@ -215,6 +246,32 @@ class GeneratorThread(threading.Thread):
         if not isinstance(message, str):
             message = json.dumps(record, separators=(",", ":"))
         self._write(record, level, "custom", message)
+
+    def _emit_raw(self, cfg):
+        """Emit a user-supplied raw text record verbatim (non-JSON).
+
+        For exercising grok parsers, multi-line/stack-trace handling, malformed
+        input, syslog/key=value lines, etc. {{tokens}} are still resolved when
+        templating is on. The record is written exactly as-is — no JSON wrapping,
+        no added fields.
+        """
+        lines = cfg["raw_lines"]
+        if cfg["custom_order"] == "random":
+            text = random.choice(lines)
+        else:
+            text = lines[self._next_index(len(lines))]
+
+        if cfg["custom_templating"]:
+            text = interpolate(text)
+
+        with self._out_lock:
+            sys.stdout.write(text + "\n")
+            sys.stdout.flush()
+            self.total_emitted += 1
+            self.counts_by_level["info"] += 1
+            self.recent.append({"level": "info", "scenario": "raw",
+                                 "message": text[:200],
+                                 "timestamp": datetime.now(timezone.utc).isoformat()})
 
     def _write(self, record, level, scenario_name, message):
         line = json.dumps(record, separators=(",", ":"))

@@ -74,41 +74,83 @@ All settings apply live. Nothing is persisted — restart = back to defaults.
 
 ---
 
-## Custom payloads (pipeline / processor testing)
+## Custom data (pipeline / processor testing)
 
-When you need to push **specific** log lines through a Datadog Log Pipeline,
+When you need to push **specific** logs through a Datadog Log Pipeline,
 processor, or Observability Pipeline — rather than randomized scenario data —
-switch to custom mode.
+switch to custom mode. Two formats are supported: **JSON** and **Raw text**.
 
-In the UI's **Custom payload** panel:
+In the UI's **Custom data** panel:
 
-1. Tick **"Emit this exact JSON instead of generated logs"**.
-2. Paste one of:
-   - a single JSON object,
-   - a JSON array of objects, or
-   - **NDJSON** (one JSON object per line).
-3. Pick **Sequential** (march through each payload in order — great for verifying
+1. Tick **"Emit this exact data instead of generated logs"**.
+2. Choose **JSON** or **Raw text** (see below) and paste your data.
+3. Pick **Sequential** (march through each record in order — great for verifying
    every variant) or **Random**.
-4. Optionally keep **Refresh timestamp** on so each emitted log lands in the
-   current time window (set the field name to match your pipeline, e.g.
-   `timestamp`, `@timestamp`, `date`).
+4. Leave **Resolve `{{templates}}`** on to vary each emission (see Templates).
 5. Set a rate and hit **Start**, or use **Burst** to fire a fixed batch.
 
-Payloads are emitted **verbatim** — only the timestamp field is touched. The
-Tags, Level distribution, and Scenario controls are bypassed, so your processors
-see exactly the bytes you typed. Leave the box empty (or untick the box) and
-LogBot reverts to auto-generated scenarios.
+Data is emitted **verbatim**. The Tags, Level distribution, and Scenario controls
+are bypassed, so your processors see exactly what you typed. Leave the box empty
+(or untick it) and LogBot reverts to auto-generated scenarios. Live validation
+tells you how many records parsed (or points at the bad line).
 
-Live validation tells you how many payloads parsed (or points at the bad line).
+### JSON format
 
-### Custom payloads headless
+Paste a single JSON object, a JSON array of objects, or **NDJSON** (one object
+per line). Keep **Refresh timestamp** on so each log lands in the current time
+window (set the field name to match your pipeline, e.g. `timestamp`,
+`@timestamp`, `date`).
+
+### Raw text format
+
+Paste non-JSON log lines — syslog, `key=value`, plaintext, or deliberately
+**malformed** data — to exercise grok parsers and pipeline error-handling
+branches. Records are emitted with **no JSON wrapping and no added fields**.
+Choose how the textarea is split into records:
+
+- **One per line** — each line is a record.
+- **Blank line** — records are separated by blank lines, so a single record can
+  span multiple lines (e.g. a stack trace) for testing multi-line aggregation.
+
+### Templates (dynamic fields)
+
+With templating on, `{{tokens}}` are resolved **fresh on every emission**, so one
+template produces a varied, high-cardinality stream — ideal for exercising
+facets, parsers, and log-based metrics. Works in both JSON and raw formats.
+
+| Token | Result |
+|---|---|
+| `{{uuid}}` | a UUID4 string |
+| `{{int:1-100}}` | random integer in range (`{{int:100}}` == 0–100) |
+| `{{float:0-500}}` | random float, 2 dp (`{{float:0-1:4}}` → 4 dp) |
+| `{{choice:a,b,c}}` | random pick from the list |
+| `{{now}}` / `{{epoch}}` / `{{epoch_ms}}` | current time (ISO / seconds / millis) |
+| `{{ip}}` | random IPv4 |
+| `{{hex:8}}` | random hex string of N chars |
+| `{{bool}}` | `true` / `false` |
+
+In **JSON**, a value that is *exactly one token* keeps its native type — so
+`"latency": "{{int:1-9}}"` emits a JSON number, not a string. A token inside a
+larger string is interpolated as text (`"req-{{hex:6}}"`). Unknown/malformed
+tokens are left untouched so typos are visible.
+
+```json
+{"level":"{{choice:info,error}}","user_id":"{{int:1-9999}}","trace_id":"{{uuid}}","latency_ms":"{{float:0-500}}"}
+```
+
+### Custom data headless
 
 ```bash
-# Inline
-LOG_CUSTOM_PAYLOAD='{"level":"error","message":"declined","region":"emea"}' \
+# Inline JSON
+LOG_CUSTOM_PAYLOAD='{"level":"error","message":"declined","region":"{{choice:emea,amer}}"}' \
 AUTOSTART=true LOG_RATE=10 docker-compose up -d --build
 
-# From a mounted file (JSON array or NDJSON)
+# Raw text (set the format)
+LOG_CUSTOM_FORMAT=raw \
+LOG_CUSTOM_PAYLOAD='ERROR db timeout host={{ip}} req={{hex:6}}' \
+AUTOSTART=true docker-compose up -d --build
+
+# From a mounted file (JSON array, NDJSON, or raw lines via LOG_CUSTOM_FORMAT=raw)
 LOG_CUSTOM_PAYLOAD_FILE=/payloads/test.ndjson docker-compose up -d --build
 ```
 
@@ -125,8 +167,10 @@ curl -X POST localhost:8080/api/config -H 'Content-Type: application/json' -d '{
 curl -X POST localhost:8080/api/burst -H 'Content-Type: application/json' -d '{"count": 2}'
 ```
 
-`custom_payloads` accepts either raw text (string) or an already-parsed array of
-objects. `POST /api/validate` checks payload text without applying it.
+For raw mode over the API, set `"mode": "raw"`, `"custom_format": "raw"`, and
+optionally `"raw_separator": "blank"`. `custom_payloads` accepts either raw text
+(string) or an already-parsed JSON array. `POST /api/validate` checks data
+without applying it.
 
 > Mounting a payload file: add a volume to the `logbot` service in
 > `docker-compose.yml`, e.g. `volumes: ["./payloads:/payloads:ro"]`.
@@ -174,8 +218,10 @@ curl localhost:8080/api/stats
 | `LOG_TAGS` | `team:platform,source:logbot` | Custom `ddtags`. |
 | `LOG_SCENARIOS` | _(all)_ | Comma list of scenarios to enable. |
 | `LOG_WEIGHT_{LEVEL}` | see defaults | Per-level weight (e.g. `LOG_WEIGHT_ERROR=20`). |
-| `LOG_CUSTOM_PAYLOAD` | _(none)_ | Inline custom JSON/NDJSON; enables custom mode. |
-| `LOG_CUSTOM_PAYLOAD_FILE` | _(none)_ | Path to a mounted JSON/NDJSON file; enables custom mode. |
+| `LOG_CUSTOM_PAYLOAD` | _(none)_ | Inline custom data; enables custom mode. |
+| `LOG_CUSTOM_PAYLOAD_FILE` | _(none)_ | Path to a mounted data file; enables custom mode. |
+| `LOG_CUSTOM_FORMAT` | `json` | `json` or `raw` — how to interpret the custom data. |
+| `LOG_RAW_SEPARATOR` | `newline` | `newline` or `blank` — raw record splitting. |
 | `DD_GLOBAL_TAGS` | `env:dev,owner:logbot` | Tags the agent applies to everything. |
 
 ---

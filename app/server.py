@@ -2,11 +2,28 @@
 
 import json
 import os
+import re
 
 from flask import Flask, jsonify, render_template, request
 
 from generator import Config, GeneratorThread, LEVELS
 from scenarios import SCENARIO_META
+
+
+def split_raw(text, separator="newline"):
+    """Split raw-mode text into records.
+
+    "newline": one record per non-empty line.
+    "blank":   records separated by blank lines (so a record may span multiple
+               lines — useful for stack traces / multi-line events).
+    """
+    if not text:
+        return []
+    if separator == "blank":
+        records = re.split(r"\n[ \t]*\n", text.strip())
+    else:
+        records = text.splitlines()
+    return [r for r in (rec.rstrip("\n") for rec in records) if r.strip()]
 
 
 def parse_payloads(raw):
@@ -85,19 +102,29 @@ def _env_defaults():
     if scenarios_env:
         defaults["scenarios"] = [s.strip() for s in scenarios_env.split(",") if s.strip()]
 
-    # Headless custom payload: inline string or a mounted file.
+    # Headless custom data: inline string or a mounted file, JSON or raw.
     custom_raw = os.getenv("LOG_CUSTOM_PAYLOAD")
     custom_file = os.getenv("LOG_CUSTOM_PAYLOAD_FILE")
     if not custom_raw and custom_file and os.path.exists(custom_file):
         with open(custom_file) as fh:
             custom_raw = fh.read()
     if custom_raw:
-        payloads, err = parse_payloads(custom_raw)
-        if err:
-            print(f"[logbot] WARNING: ignoring LOG_CUSTOM_PAYLOAD: {err}")
-        elif payloads:
-            defaults["mode"] = "custom"
-            defaults["custom_payloads"] = payloads
+        fmt = os.getenv("LOG_CUSTOM_FORMAT", "json").lower()
+        if fmt == "raw":
+            sep = os.getenv("LOG_RAW_SEPARATOR", "newline")
+            lines = split_raw(custom_raw, sep)
+            if lines:
+                defaults["mode"] = "raw"
+                defaults["custom_format"] = "raw"
+                defaults["raw_separator"] = sep
+                defaults["raw_lines"] = lines
+        else:
+            payloads, err = parse_payloads(custom_raw)
+            if err:
+                print(f"[logbot] WARNING: ignoring LOG_CUSTOM_PAYLOAD: {err}")
+            elif payloads:
+                defaults["mode"] = "custom"
+                defaults["custom_payloads"] = payloads
     return defaults
 
 
@@ -125,28 +152,36 @@ def get_config():
 @app.route("/api/config", methods=["POST"])
 def set_config():
     data = request.get_json(force=True, silent=True) or {}
-    # custom_payloads may arrive as raw text (from the UI) or an already-parsed
-    # list (from a config round-trip). Bad text only blocks the update when the
-    # user is actually switching into custom mode; otherwise it's ignored.
+    # The shared textarea arrives as `custom_payloads` (raw text). How we parse
+    # it depends on custom_format: "raw" -> records; otherwise -> JSON objects.
+    # (It may also arrive as an already-parsed list on a config round-trip.)
     if isinstance(data.get("custom_payloads"), str):
-        payloads, err = parse_payloads(data["custom_payloads"])
-        if err:
-            if data.get("mode") == "custom":
-                return jsonify({"error": err}), 400
-            data.pop("custom_payloads")
+        text = data.pop("custom_payloads")
+        if data.get("custom_format") == "raw":
+            data["raw_lines"] = split_raw(text, data.get("raw_separator", "newline"))
         else:
-            data["custom_payloads"] = payloads
+            payloads, err = parse_payloads(text)
+            # Bad JSON only blocks the update when switching into custom mode.
+            if err:
+                if data.get("mode") == "custom":
+                    return jsonify({"error": err}), 400
+            else:
+                data["custom_payloads"] = payloads
     return jsonify(config.update(data))
 
 
 @app.route("/api/validate", methods=["POST"])
 def validate_payload():
-    """Validate custom-payload text without applying it (for live UI feedback)."""
+    """Validate custom-data text without applying it (for live UI feedback)."""
     data = request.get_json(force=True, silent=True) or {}
-    payloads, err = parse_payloads(data.get("custom_payloads", ""))
+    text = data.get("custom_payloads", "")
+    if data.get("custom_format") == "raw":
+        lines = split_raw(text, data.get("raw_separator", "newline"))
+        return jsonify({"valid": True, "count": len(lines), "unit": "record"})
+    payloads, err = parse_payloads(text)
     if err:
         return jsonify({"valid": False, "error": err}), 200
-    return jsonify({"valid": True, "count": len(payloads)})
+    return jsonify({"valid": True, "count": len(payloads), "unit": "payload"})
 
 
 @app.route("/api/start", methods=["POST"])
