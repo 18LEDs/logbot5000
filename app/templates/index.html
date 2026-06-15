@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LogBot 5000</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #1a1d27; --border: #2a2e3c; --text: #e4e7ee;
+    --muted: #8b90a0; --accent: #7c5cff; --accent-dim: #5a43c0;
+    --debug: #6b7280; --info: #3b82f6; --warn: #f59e0b; --error: #ef4444; --critical: #be123c;
+    --ok: #22c55e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); font-size: 14px; }
+  header { padding: 18px 24px; border-bottom: 1px solid var(--border); display: flex;
+    align-items: center; gap: 14px; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.3px; }
+  header .bot { font-size: 24px; }
+  .status-pill { margin-left: auto; padding: 6px 14px; border-radius: 999px; font-weight: 600;
+    font-size: 13px; background: #2a2e3c; }
+  .status-pill.on { background: rgba(34,197,94,.15); color: var(--ok); }
+  .status-pill.off { background: rgba(139,144,160,.15); color: var(--muted); }
+  .wrap { display: grid; grid-template-columns: 380px 1fr; gap: 0; height: calc(100vh - 61px); }
+  .controls { padding: 20px 24px; overflow-y: auto; border-right: 1px solid var(--border); }
+  .live { padding: 20px 24px; overflow-y: auto; background: #0b0d13; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px; margin-bottom: 16px; }
+  .panel h2 { margin: 0 0 12px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--muted); font-weight: 600; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  input[type=text], input[type=number] { width: 100%; padding: 8px 10px; background: #0f1117;
+    border: 1px solid var(--border); border-radius: 7px; color: var(--text); font-size: 13px; }
+  input:focus { outline: none; border-color: var(--accent); }
+  .row { display: flex; gap: 10px; }
+  .row > div { flex: 1; }
+  .btn { padding: 10px 16px; border: none; border-radius: 8px; font-weight: 600; font-size: 13px;
+    cursor: pointer; color: #fff; background: var(--accent); transition: opacity .15s; }
+  .btn:hover { opacity: .88; }
+  .btn.secondary { background: #2a2e3c; }
+  .btn.stop { background: var(--error); }
+  .btn-row { display: flex; gap: 10px; margin-top: 14px; }
+  .btn-row .btn { flex: 1; }
+  .scenario { display: flex; align-items: flex-start; gap: 9px; padding: 7px 0; cursor: pointer; }
+  .scenario input { margin-top: 2px; }
+  .scenario .meta { font-size: 11px; color: var(--muted); }
+  .scenario .name { font-weight: 600; font-size: 13px; }
+  .weight { display: flex; align-items: center; gap: 10px; margin: 7px 0; }
+  .weight label { margin: 0; width: 70px; flex: none; text-transform: capitalize; }
+  .weight input[type=range] { flex: 1; accent-color: var(--accent); }
+  .weight .val { width: 28px; text-align: right; font-variant-numeric: tabular-nums; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px; text-align: center; }
+  .stat .n { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .stat .l { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .tail { margin-top: 16px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; }
+  .logline { padding: 5px 8px; border-radius: 5px; margin-bottom: 3px; display: flex; gap: 10px;
+    align-items: baseline; background: var(--panel); border: 1px solid var(--border); }
+  .lvl { font-weight: 700; flex: none; width: 62px; font-size: 10px; padding: 2px 6px;
+    border-radius: 4px; text-align: center; }
+  .lvl.debug { background: rgba(107,114,128,.2); color: var(--debug); }
+  .lvl.info { background: rgba(59,130,246,.2); color: var(--info); }
+  .lvl.warning { background: rgba(245,158,11,.2); color: var(--warn); }
+  .lvl.error { background: rgba(239,68,68,.2); color: var(--error); }
+  .lvl.critical { background: rgba(190,18,43,.25); color: var(--critical); }
+  .logline .sc { color: var(--muted); flex: none; }
+  .logline .msg { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
+</style>
+</head>
+<body>
+<header>
+  <span class="bot">🤖</span>
+  <h1>LogBot 5000</h1>
+  <span id="statusPill" class="status-pill off">stopped</span>
+</header>
+
+<div class="wrap">
+  <!-- Controls -->
+  <div class="controls">
+    <div class="panel">
+      <h2>Identity &amp; Tags</h2>
+      <div class="row">
+        <div><label>Service</label><input type="text" id="service"></div>
+        <div><label>Env</label><input type="text" id="env"></div>
+      </div>
+      <label>Hostname</label><input type="text" id="hostname">
+      <label>Custom tags (key:value, comma-separated)</label>
+      <input type="text" id="tags" placeholder="team:platform,region:us-east-1">
+      <div class="hint">Emitted as Datadog <code>ddtags</code> on every log line.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Rate</h2>
+      <label>Logs per second</label>
+      <input type="number" id="rate" min="0" max="5000" step="0.5">
+      <div class="hint">0 pauses output without stopping the generator.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Level distribution (relative weights)</h2>
+      <div id="weights"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Scenarios</h2>
+      <div id="scenarios"></div>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn" id="startBtn">▶ Start</button>
+      <button class="btn stop" id="stopBtn">■ Stop</button>
+    </div>
+    <div class="btn-row">
+      <button class="btn secondary" id="applyBtn">Apply settings</button>
+      <button class="btn secondary" id="burstBtn">Burst 100</button>
+    </div>
+    <div class="hint" id="saveHint"></div>
+  </div>
+
+  <!-- Live view -->
+  <div class="live">
+    <div class="stats">
+      <div class="stat"><div class="n" id="sTotal">0</div><div class="l">total</div></div>
+      <div class="stat"><div class="n" id="sRate">0</div><div class="l">approx/s</div></div>
+      <div class="stat"><div class="n" id="sUptime">0s</div><div class="l">uptime</div></div>
+    </div>
+    <div class="stats" style="margin-top:10px">
+      <div class="stat"><div class="n" id="cInfo" style="color:var(--info)">0</div><div class="l">info</div></div>
+      <div class="stat"><div class="n" id="cWarning" style="color:var(--warn)">0</div><div class="l">warn</div></div>
+      <div class="stat"><div class="n" id="cError" style="color:var(--error)">0</div><div class="l">error</div></div>
+    </div>
+    <h2 style="font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:20px 0 6px;">Live tail</h2>
+    <div class="tail" id="tail"></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let LEVELS = [];
+let lastTotal = 0, lastTime = Date.now();
+
+async function loadConfig() {
+  const r = await fetch('/api/config');
+  const d = await r.json();
+  LEVELS = d.levels;
+  const c = d.config;
+  $('service').value = c.service;
+  $('env').value = c.env;
+  $('hostname').value = c.hostname;
+  $('rate').value = c.rate_per_sec;
+  $('tags').value = Object.entries(c.tags).map(([k,v]) => `${k}:${v}`).join(',');
+
+  // weights
+  $('weights').innerHTML = '';
+  LEVELS.forEach(lvl => {
+    const w = c.level_weights[lvl] ?? 0;
+    const div = document.createElement('div');
+    div.className = 'weight';
+    div.innerHTML = `<label>${lvl}</label>
+      <input type="range" min="0" max="100" value="${w}" data-lvl="${lvl}">
+      <span class="val">${w}</span>`;
+    div.querySelector('input').addEventListener('input', e => {
+      e.target.nextElementSibling.textContent = e.target.value;
+    });
+    $('weights').appendChild(div);
+  });
+
+  // scenarios
+  $('scenarios').innerHTML = '';
+  Object.entries(d.scenarios).forEach(([name, desc]) => {
+    const checked = c.scenarios.includes(name) ? 'checked' : '';
+    const lbl = document.createElement('label');
+    lbl.className = 'scenario';
+    lbl.innerHTML = `<input type="checkbox" data-sc="${name}" ${checked}>
+      <span><span class="name">${name}</span><br><span class="meta">${desc}</span></span>`;
+    $('scenarios').appendChild(lbl);
+  });
+}
+
+function gather() {
+  const weights = {};
+  document.querySelectorAll('#weights input[type=range]').forEach(i => weights[i.dataset.lvl] = Number(i.value));
+  const scenarios = [];
+  document.querySelectorAll('#scenarios input:checked').forEach(i => scenarios.push(i.dataset.sc));
+  const tags = {};
+  $('tags').value.split(',').forEach(p => {
+    const [k, ...rest] = p.split(':');
+    if (k && k.trim() && rest.length) tags[k.trim()] = rest.join(':').trim();
+  });
+  return {
+    service: $('service').value, env: $('env').value, hostname: $('hostname').value,
+    rate_per_sec: Number($('rate').value), tags, level_weights: weights, scenarios,
+  };
+}
+
+async function apply(extra = {}) {
+  const body = { ...gather(), ...extra };
+  await fetch('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(body) });
+  flash('Settings applied');
+}
+function flash(msg) {
+  $('saveHint').textContent = msg + ' ✓';
+  setTimeout(() => $('saveHint').textContent = '', 1800);
+}
+
+$('applyBtn').onclick = () => apply();
+$('startBtn').onclick = () => apply({ enabled: true });
+$('stopBtn').onclick = () => apply({ enabled: false });
+$('burstBtn').onclick = async () => {
+  await apply();
+  await fetch('/api/burst', { method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ count: 100 }) });
+  flash('Burst of 100 sent');
+};
+
+async function poll() {
+  try {
+    const r = await fetch('/api/stats');
+    const s = await r.json();
+    const now = Date.now();
+    const dt = (now - lastTime) / 1000;
+    const approxRate = dt > 0 ? Math.max(0, Math.round((s.total_emitted - lastTotal) / dt)) : 0;
+    lastTotal = s.total_emitted; lastTime = now;
+
+    $('sTotal').textContent = s.total_emitted.toLocaleString();
+    $('sRate').textContent = approxRate;
+    $('sUptime').textContent = fmtUptime(s.uptime_sec);
+    $('cInfo').textContent = s.counts_by_level.info ?? 0;
+    $('cWarning').textContent = s.counts_by_level.warning ?? 0;
+    $('cError').textContent = (s.counts_by_level.error ?? 0) + (s.counts_by_level.critical ?? 0);
+
+    const pill = $('statusPill');
+    pill.textContent = s.enabled ? 'running' : 'stopped';
+    pill.className = 'status-pill ' + (s.enabled ? 'on' : 'off');
+
+    $('tail').innerHTML = s.recent.map(l => `
+      <div class="logline">
+        <span class="lvl ${l.level}">${l.level}</span>
+        <span class="sc">${l.scenario}</span>
+        <span class="msg">${escapeHtml(l.message)}</span>
+      </div>`).join('');
+  } catch (e) { /* ignore transient */ }
+}
+function fmtUptime(s) {
+  if (s < 60) return Math.round(s) + 's';
+  if (s < 3600) return Math.round(s/60) + 'm';
+  return (s/3600).toFixed(1) + 'h';
+}
+function escapeHtml(s) {
+  return s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+loadConfig();
+poll();
+setInterval(poll, 1500);
+</script>
+</body>
+</html>

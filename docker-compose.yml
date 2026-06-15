@@ -1,0 +1,39 @@
+services:
+  logbot:
+    build: .
+    image: logbot5000:latest
+    container_name: logbot5000
+    ports:
+      - "${UI_PORT:-8080}:8080"
+    environment:
+      # Generator defaults (all also adjustable live in the web UI)
+      AUTOSTART: "${AUTOSTART:-false}"      # start emitting immediately on boot
+      LOG_RATE: "${LOG_RATE:-5}"            # logs per second
+      DD_SERVICE: "${DD_SERVICE:-logbot5000}"
+      DD_ENV: "${DD_ENV:-dev}"
+      LOG_TAGS: "${LOG_TAGS:-team:platform,source:logbot}"
+      # Optional: LOG_SCENARIOS=http_access,auth,payment
+      # Optional: LOG_WEIGHT_INFO=50 LOG_WEIGHT_ERROR=10 ...
+    labels:
+      # Datadog autodiscovery: parse this container's logs as JSON.
+      com.datadoghq.ad.logs: >-
+        [{"source":"python","service":"${DD_SERVICE:-logbot5000}"}]
+    depends_on:
+      - datadog-agent
+
+  datadog-agent:
+    image: gcr.io/datadoghq/agent:7
+    container_name: logbot5000-dd-agent
+    environment:
+      DD_API_KEY: "${DD_API_KEY:?Set DD_API_KEY in your .env file}"
+      DD_SITE: "${DD_SITE:-datadoghq.com}"   # e.g. datadoghq.eu, us5.datadoghq.com
+      DD_LOGS_ENABLED: "true"
+      DD_LOGS_CONFIG_CONTAINER_COLLECT_ALL: "true"
+      DD_CONTAINER_EXCLUDE: "name:logbot5000-dd-agent"
+      DD_HOSTNAME: "logbot-host"
+      DD_TAGS: "${DD_GLOBAL_TAGS:-env:dev}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc/:/host/proc/:ro
+      - /sys/fs/cgroup/:/host/sys/fs/cgroup:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
