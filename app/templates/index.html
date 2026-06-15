@@ -91,6 +91,11 @@
   .tmpl-help code { background: #0f1117; border: 1px solid var(--border); border-radius: 4px;
     padding: 1px 4px; font-size: 10px; white-space: nowrap; }
   .tmpl-help { line-height: 1.9; }
+  .pending-note { display: none; font-size: 12px; color: var(--warn); margin-top: 8px;
+    padding: 8px 10px; background: rgba(245,158,11,.1); border: 1px solid rgba(245,158,11,.3);
+    border-radius: 7px; }
+  .pending-note code { background: #0f1117; padding: 1px 5px; border-radius: 4px; }
+  .dest-status { font-size: 12px; color: var(--muted); margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -113,6 +118,40 @@
       <label>Custom tags (key:value, comma-separated)</label>
       <input type="text" id="tags" placeholder="team:platform,region:us-east-1">
       <div class="hint">Emitted as Datadog <code>ddtags</code> on every log line.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Log destination (agent)</h2>
+      <div class="sub">
+        <label><input type="radio" name="dest" value="standard" checked> Standard Datadog intake</label>
+      </div>
+      <div class="sub">
+        <label><input type="radio" name="dest" value="opw"> Observability Pipelines</label>
+      </div>
+      <div id="opwRow" style="display:none">
+        <label>OPW worker URL</label>
+        <input type="text" id="opwUrl" placeholder="http://opw-worker:8282">
+      </div>
+      <div class="sub">
+        <label><input type="radio" name="dest" value="custom"> Custom endpoint</label>
+      </div>
+      <div id="customDestRow" style="display:none">
+        <label>Endpoint (host:port)</label>
+        <input type="text" id="customUrl" placeholder="my-intake.example.com:443">
+        <div class="sub">
+          <label><input type="checkbox" id="useHttp" checked> Use HTTP</label>
+          <label><input type="checkbox" id="noSsl"> No SSL (plaintext)</label>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button class="btn secondary" id="saveDestBtn">Save destination</button>
+      </div>
+      <div class="dest-status" id="destStatus"></div>
+      <div class="pending-note" id="destPending">
+        ⚠ Saved, but not applied yet. Restart the agent to apply:
+        <code>make apply-destination</code>
+      </div>
+      <div class="hint">Destination is an agent setting read at startup — a restart is required to apply.</div>
     </div>
 
     <div class="panel">
@@ -399,7 +438,50 @@ function escapeHtml(s) {
   return s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
 
+// --- log destination ---
+function syncDestUI() {
+  const t = document.querySelector('input[name=dest]:checked').value;
+  $('opwRow').style.display = t === 'opw' ? '' : 'none';
+  $('customDestRow').style.display = t === 'custom' ? '' : 'none';
+}
+function renderDestStatus(d) {
+  $('destStatus').textContent = 'Current: ' + d.summary;
+  $('destPending').style.display = d.pending ? 'block' : 'none';
+}
+async function loadDestination() {
+  const r = await fetch('/api/destination');
+  const d = await r.json();
+  const dest = d.destination;
+  document.querySelector(`input[name=dest][value="${dest.type}"]`).checked = true;
+  $('opwUrl').value = dest.opw_url || '';
+  $('customUrl').value = dest.custom_url || '';
+  $('useHttp').checked = dest.use_http;
+  $('noSsl').checked = dest.no_ssl;
+  syncDestUI();
+  renderDestStatus(d);
+}
+document.querySelectorAll('input[name=dest]').forEach(el =>
+  el.addEventListener('change', syncDestUI));
+$('saveDestBtn').onclick = async () => {
+  const body = {
+    type: document.querySelector('input[name=dest]:checked').value,
+    opw_url: $('opwUrl').value, custom_url: $('customUrl').value,
+    use_http: $('useHttp').checked, no_ssl: $('noSsl').checked,
+  };
+  const res = await fetch('/api/destination', { method: 'POST',
+    headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  const d = await res.json();
+  if (!res.ok) {
+    $('destStatus').textContent = '✗ ' + (d.error || 'invalid');
+    $('destStatus').style.color = 'var(--error)';
+    return;
+  }
+  $('destStatus').style.color = '';
+  renderDestStatus(d);
+};
+
 loadConfig();
+loadDestination();
 poll();
 setInterval(poll, 1500);
 </script>

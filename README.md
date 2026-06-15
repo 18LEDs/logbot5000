@@ -20,6 +20,8 @@ metrics, or facet/parser configuration without waiting for real traffic.
   generic app events (incl. errors with stack traces).
 - **Custom-payload mode**: paste your own exact JSON to drive specific logs
   through processors / Observability Pipelines (see below).
+- **Selectable log destination**: ship to standard Datadog intake, an
+  Observability Pipelines Worker, or a custom endpoint — set in the UI.
 - **Burst button** for one-off batches, plus full **env-var / headless** control.
 
 ---
@@ -226,6 +228,46 @@ curl localhost:8080/api/stats
 
 ---
 
+## Choosing where logs are sent
+
+By default the agent ships to the **standard Datadog intake** for your `DD_SITE`.
+You can redirect it from the UI's **Log destination** panel:
+
+- **Standard Datadog intake** — the default; uses `DD_SITE`.
+- **Observability Pipelines** — enter your worker URL (e.g. `http://opw-worker:8282`).
+  Uses the agent's native `DD_OBSERVABILITY_PIPELINES_WORKER_LOGS_*` settings.
+- **Custom endpoint** — a generic `host:port` override
+  (`DD_LOGS_CONFIG_LOGS_DD_URL`), with **Use HTTP** and **No SSL** toggles for a
+  plaintext local worker.
+
+The destination is an **agent setting read at startup**, so a change does *not*
+take effect until the agent is restarted. The flow is:
+
+1. Pick a destination in the UI and click **Save destination**. The choice is
+   persisted to `state/destination.json`. The panel shows a **"not applied yet"**
+   banner while the saved value differs from what the agent is running.
+2. Apply it:
+
+   ```bash
+   make apply-destination
+   ```
+
+   This pulls the saved destination, writes `agent-destination.env`, and recreates
+   the `datadog-agent` container so it picks up the new endpoint. The banner clears
+   once applied.
+
+> Why a separate step? The log-generator app intentionally has **no access to the
+> Docker socket**, so it can't restart the agent itself. `make apply-destination`
+> is the one command that does the restart. (Validated against Datadog's docs:
+> the agent reads `observability_pipelines_worker` / `logs_config` only at
+> startup.)
+
+Headless: you can also set the agent env directly — `DD_OBSERVABILITY_PIPELINES_WORKER_LOGS_ENABLED=true`
+and `DD_OBSERVABILITY_PIPELINES_WORKER_LOGS_URL=...` (or `DD_LOGS_CONFIG_LOGS_DD_URL` +
+`DD_LOGS_CONFIG_USE_HTTP=true`) in `agent-destination.env`, then `docker-compose up -d datadog-agent`.
+
+---
+
 ## Sample log line
 
 ```json
@@ -283,4 +325,4 @@ No agent runs in this mode — useful for tweaking scenarios and the UI.
 - Stats and the live tail are per-process; the image runs a single gunicorn
   worker so counts stay consistent.
 - Nothing here is meant for production traffic — it's a deliberate noise machine.
-- `make help` targets: `up`, `down`, `restart`, `logs`, `build`, `open`, `dev`.
+- Make targets: `up`, `down`, `restart`, `logs`, `build`, `open`, `apply-destination`, `dev`.

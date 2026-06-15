@@ -8,5 +8,8 @@ __pycache__/
 .venv/
 venv/
 
+# Persisted UI state (keep the dir, ignore the saved destinations)
+state/*.json
+
 # OS
 .DS_Store

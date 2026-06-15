@@ -12,8 +12,12 @@ services:
       DD_SERVICE: "${DD_SERVICE:-logbot5000}"
       DD_ENV: "${DD_ENV:-dev}"
       LOG_TAGS: "${LOG_TAGS:-team:platform,source:logbot}"
+      STATE_DIR: "/state"
       # Optional: LOG_SCENARIOS=http_access,auth,payment
       # Optional: LOG_WEIGHT_INFO=50 LOG_WEIGHT_ERROR=10 ...
+    volumes:
+      # Persists the UI-selected log destination (read by `make apply-destination`).
+      - ./state:/state
     labels:
       # Datadog autodiscovery: parse this container's logs as JSON.
       com.datadoghq.ad.logs: >-
@@ -24,6 +28,11 @@ services:
   datadog-agent:
     image: gcr.io/datadoghq/agent:7
     container_name: logbot5000-dd-agent
+    # Log-destination overrides (standard intake / Observability Pipelines /
+    # custom endpoint) are written here by `make apply-destination` from the
+    # destination chosen in the UI. Empty by default = standard Datadog intake.
+    env_file:
+      - agent-destination.env
     environment:
       DD_API_KEY: "${DD_API_KEY:?Set DD_API_KEY in your .env file}"
       DD_SITE: "${DD_SITE:-datadoghq.com}"   # e.g. datadoghq.eu, us5.datadoghq.com

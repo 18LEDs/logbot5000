@@ -4,8 +4,9 @@ import json
 import os
 import re
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
 
+import destination as dest
 from generator import Config, GeneratorThread, LEVELS
 from scenarios import SCENARIO_META
 
@@ -209,6 +210,40 @@ def burst():
 @app.route("/api/stats", methods=["GET"])
 def stats():
     return jsonify({**generator.stats(), "enabled": config.snapshot()["enabled"]})
+
+
+@app.route("/api/destination", methods=["GET"])
+def get_destination():
+    d = dest.load_desired()
+    return jsonify({
+        "destination": d,
+        "applied": dest.load_applied(),
+        "pending": dest.is_pending(),
+        "summary": dest.describe(d),
+    })
+
+
+@app.route("/api/destination", methods=["POST"])
+def set_destination():
+    data = request.get_json(force=True, silent=True) or {}
+    err = dest.validate(data)
+    if err:
+        return jsonify({"error": err}), 400
+    d = dest.save_desired(data)
+    return jsonify({"destination": d, "pending": dest.is_pending(), "summary": dest.describe(d)})
+
+
+@app.route("/api/destination/env", methods=["GET"])
+def destination_env():
+    """Rendered agent env file for the saved destination (used by apply-destination)."""
+    return Response(dest.render_env(), mimetype="text/plain")
+
+
+@app.route("/api/destination/mark-applied", methods=["POST"])
+def destination_mark_applied():
+    """Record that the saved destination has been pushed to the agent."""
+    applied = dest.mark_applied()
+    return jsonify({"applied": applied, "pending": dest.is_pending()})
 
 
 @app.route("/health")
