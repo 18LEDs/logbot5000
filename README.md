@@ -18,6 +18,8 @@ metrics, or facet/parser configuration without waiting for real traffic.
 - **Bundled Datadog agent** that auto-discovers the container and ships its logs.
 - **Six log scenarios**: HTTP access, auth, payments, database, system, and
   generic app events (incl. errors with stack traces).
+- **Custom-payload mode**: paste your own exact JSON to drive specific logs
+  through processors / Observability Pipelines (see below).
 - **Burst button** for one-off batches, plus full **env-var / headless** control.
 
 ---
@@ -72,6 +74,65 @@ All settings apply live. Nothing is persisted — restart = back to defaults.
 
 ---
 
+## Custom payloads (pipeline / processor testing)
+
+When you need to push **specific** log lines through a Datadog Log Pipeline,
+processor, or Observability Pipeline — rather than randomized scenario data —
+switch to custom mode.
+
+In the UI's **Custom payload** panel:
+
+1. Tick **"Emit this exact JSON instead of generated logs"**.
+2. Paste one of:
+   - a single JSON object,
+   - a JSON array of objects, or
+   - **NDJSON** (one JSON object per line).
+3. Pick **Sequential** (march through each payload in order — great for verifying
+   every variant) or **Random**.
+4. Optionally keep **Refresh timestamp** on so each emitted log lands in the
+   current time window (set the field name to match your pipeline, e.g.
+   `timestamp`, `@timestamp`, `date`).
+5. Set a rate and hit **Start**, or use **Burst** to fire a fixed batch.
+
+Payloads are emitted **verbatim** — only the timestamp field is touched. The
+Tags, Level distribution, and Scenario controls are bypassed, so your processors
+see exactly the bytes you typed. Leave the box empty (or untick the box) and
+LogBot reverts to auto-generated scenarios.
+
+Live validation tells you how many payloads parsed (or points at the bad line).
+
+### Custom payloads headless
+
+```bash
+# Inline
+LOG_CUSTOM_PAYLOAD='{"level":"error","message":"declined","region":"emea"}' \
+AUTOSTART=true LOG_RATE=10 docker-compose up -d --build
+
+# From a mounted file (JSON array or NDJSON)
+LOG_CUSTOM_PAYLOAD_FILE=/payloads/test.ndjson docker-compose up -d --build
+```
+
+Or over the API on a running instance:
+
+```bash
+curl -X POST localhost:8080/api/config -H 'Content-Type: application/json' -d '{
+  "mode": "custom",
+  "custom_order": "sequential",
+  "custom_refresh_ts": true,
+  "custom_ts_field": "timestamp",
+  "custom_payloads": "{\"level\":\"error\",\"message\":\"A\"}\n{\"level\":\"info\",\"message\":\"B\"}"
+}'
+curl -X POST localhost:8080/api/burst -H 'Content-Type: application/json' -d '{"count": 2}'
+```
+
+`custom_payloads` accepts either raw text (string) or an already-parsed array of
+objects. `POST /api/validate` checks payload text without applying it.
+
+> Mounting a payload file: add a volume to the `logbot` service in
+> `docker-compose.yml`, e.g. `volumes: ["./payloads:/payloads:ro"]`.
+
+---
+
 ## Headless / scripted use (no UI)
 
 Everything the UI does is also driven by environment variables in `.env`, so you
@@ -113,6 +174,8 @@ curl localhost:8080/api/stats
 | `LOG_TAGS` | `team:platform,source:logbot` | Custom `ddtags`. |
 | `LOG_SCENARIOS` | _(all)_ | Comma list of scenarios to enable. |
 | `LOG_WEIGHT_{LEVEL}` | see defaults | Per-level weight (e.g. `LOG_WEIGHT_ERROR=20`). |
+| `LOG_CUSTOM_PAYLOAD` | _(none)_ | Inline custom JSON/NDJSON; enables custom mode. |
+| `LOG_CUSTOM_PAYLOAD_FILE` | _(none)_ | Path to a mounted JSON/NDJSON file; enables custom mode. |
 | `DD_GLOBAL_TAGS` | `env:dev,owner:logbot` | Tags the agent applies to everything. |
 
 ---

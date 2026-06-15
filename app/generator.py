@@ -27,6 +27,29 @@ _DD_STATUS = {
 }
 
 
+# Reverse map plus common aliases, for classifying custom payloads in the UI stats.
+_STATUS_TO_LEVEL = {
+    "debug": "debug", "info": "info", "notice": "info",
+    "warn": "warning", "warning": "warning",
+    "error": "error", "err": "error",
+    "critical": "critical", "crit": "critical", "fatal": "critical", "emergency": "critical",
+}
+
+
+def _level_from_record(record):
+    """Best-effort log level for a custom payload, for UI stats only.
+
+    Looks at common level/status fields; defaults to 'info' when absent/unknown.
+    """
+    for key in ("level", "status", "severity", "log_level", "loglevel"):
+        val = record.get(key)
+        if isinstance(val, str):
+            norm = _STATUS_TO_LEVEL.get(val.strip().lower())
+            if norm:
+                return norm
+    return "info"
+
+
 class Config:
     """Runtime-mutable generation settings, guarded by a lock."""
 
@@ -45,6 +68,14 @@ class Config:
         }))
         # Enabled scenario names.
         self.scenarios = list(env_defaults.get("scenarios", list(SCENARIOS.keys())))
+        # --- Custom-payload mode (for pipeline / processor testing) ---
+        # When mode == "custom" and custom_payloads is non-empty, those exact
+        # JSON objects are emitted instead of auto-generated scenario logs.
+        self.mode = env_defaults.get("mode", "auto")  # "auto" | "custom"
+        self.custom_payloads = list(env_defaults.get("custom_payloads", []))
+        self.custom_order = env_defaults.get("custom_order", "sequential")  # | "random"
+        self.custom_refresh_ts = env_defaults.get("custom_refresh_ts", True)
+        self.custom_ts_field = env_defaults.get("custom_ts_field", "timestamp")
 
     def snapshot(self):
         with self._lock:
@@ -57,6 +88,11 @@ class Config:
                 "tags": dict(self.tags),
                 "level_weights": dict(self.level_weights),
                 "scenarios": list(self.scenarios),
+                "mode": self.mode,
+                "custom_payloads": list(self.custom_payloads),
+                "custom_order": self.custom_order,
+                "custom_refresh_ts": self.custom_refresh_ts,
+                "custom_ts_field": self.custom_ts_field,
             }
 
     def update(self, data):
@@ -80,6 +116,17 @@ class Config:
             if "scenarios" in data and isinstance(data["scenarios"], list):
                 valid = [s for s in data["scenarios"] if s in SCENARIOS]
                 self.scenarios = valid or list(SCENARIOS.keys())
+            if "mode" in data and data["mode"] in ("auto", "custom"):
+                self.mode = data["mode"]
+            if "custom_payloads" in data and isinstance(data["custom_payloads"], list):
+                # Keep only JSON objects (dicts); ignore anything else.
+                self.custom_payloads = [p for p in data["custom_payloads"] if isinstance(p, dict)]
+            if "custom_order" in data and data["custom_order"] in ("sequential", "random"):
+                self.custom_order = data["custom_order"]
+            if "custom_refresh_ts" in data:
+                self.custom_refresh_ts = bool(data["custom_refresh_ts"])
+            if "custom_ts_field" in data:
+                self.custom_ts_field = str(data["custom_ts_field"])[:128] or "timestamp"
         return self.snapshot()
 
 
@@ -94,6 +141,9 @@ class GeneratorThread(threading.Thread):
         self.counts_by_level = {lvl: 0 for lvl in LEVELS}
         self.recent = deque(maxlen=200)
         self._started_at = None
+        # Round-robin cursor for sequential custom-payload emission.
+        self._custom_idx = 0
+        self._idx_lock = threading.Lock()
 
     def stop(self):
         self._stop.set()
@@ -104,6 +154,13 @@ class GeneratorThread(threading.Thread):
         return ",".join(tags)
 
     def _emit(self, cfg):
+        """Emit one log line, from a custom payload or an auto-generated scenario."""
+        if cfg["mode"] == "custom" and cfg["custom_payloads"]:
+            self._emit_custom(cfg)
+        else:
+            self._emit_scenario(cfg)
+
+    def _emit_scenario(self, cfg):
         active = [s for s in cfg["scenarios"] if s in SCENARIOS]
         if not active:
             return
@@ -132,15 +189,44 @@ class GeneratorThread(threading.Thread):
             "logger": {"name": f"logbot.{scenario_name}"},
         }
         record.update(fields)
+        self._write(record, level, scenario_name, message)
 
+    def _emit_custom(self, cfg):
+        """Emit a user-supplied JSON object verbatim (for pipeline/processor testing).
+
+        The payload is emitted as-is; only an optional timestamp field is
+        refreshed so the log lands in the current time window. None of the
+        scenario/level/tag controls are applied — you get exactly what you typed.
+        """
+        payloads = cfg["custom_payloads"]
+        if cfg["custom_order"] == "random":
+            payload = random.choice(payloads)
+        else:
+            with self._idx_lock:
+                payload = payloads[self._custom_idx % len(payloads)]
+                self._custom_idx += 1
+
+        record = dict(payload)  # shallow copy so we don't mutate the config
+        if cfg["custom_refresh_ts"]:
+            record[cfg["custom_ts_field"]] = datetime.now(timezone.utc).isoformat()
+
+        level = _level_from_record(record)
+        message = record.get("message")
+        if not isinstance(message, str):
+            message = json.dumps(record, separators=(",", ":"))
+        self._write(record, level, "custom", message)
+
+    def _write(self, record, level, scenario_name, message):
         line = json.dumps(record, separators=(",", ":"))
         with self._out_lock:
             sys.stdout.write(line + "\n")
             sys.stdout.flush()
             self.total_emitted += 1
-            self.counts_by_level[level] += 1
+            if level in self.counts_by_level:
+                self.counts_by_level[level] += 1
             self.recent.append({"level": level, "scenario": scenario_name,
-                                 "message": message, "timestamp": record["timestamp"]})
+                                 "message": message[:200],
+                                 "timestamp": record.get("timestamp", "")})
 
     def run(self):
         self._started_at = time.time()

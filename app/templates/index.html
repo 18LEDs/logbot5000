@@ -69,6 +69,22 @@
   .logline .sc { color: var(--muted); flex: none; }
   .logline .msg { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  textarea { width: 100%; min-height: 150px; padding: 10px; background: #0f1117;
+    border: 1px solid var(--border); border-radius: 7px; color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    resize: vertical; line-height: 1.5; }
+  textarea:focus { outline: none; border-color: var(--accent); }
+  .panel.custom-on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-dim); }
+  .toggle { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .toggle input { margin: 0; }
+  .toggle .name { font-weight: 600; font-size: 13px; }
+  .valid-msg { font-size: 11px; margin-top: 6px; min-height: 14px; }
+  .valid-msg.ok { color: var(--ok); }
+  .valid-msg.err { color: var(--error); }
+  .sub { display: flex; gap: 14px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+  .sub label { margin: 0; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .bypass-note { display: none; font-size: 11px; color: var(--warn); margin-top: 8px; }
+  .panel.custom-on .bypass-note { display: block; }
 </style>
 </head>
 <body>
@@ -108,6 +124,31 @@
     <div class="panel">
       <h2>Scenarios</h2>
       <div id="scenarios"></div>
+    </div>
+
+    <div class="panel" id="customPanel">
+      <h2>Custom payload (pipeline / processor testing)</h2>
+      <div class="toggle">
+        <input type="checkbox" id="useCustom">
+        <span class="name">Emit this exact JSON instead of generated logs</span>
+      </div>
+      <textarea id="customPayload" spellcheck="false"
+        placeholder='Paste a JSON object, a JSON array of objects, or one JSON object per line (NDJSON). Example:
+
+{"level":"error","message":"payment declined","customer_id":42,"region":"emea"}
+{"level":"info","message":"order shipped","order_id":"ord_991"}'></textarea>
+      <div class="valid-msg" id="validMsg"></div>
+      <div class="sub">
+        <label><input type="radio" name="order" value="sequential" checked> Sequential</label>
+        <label><input type="radio" name="order" value="random"> Random</label>
+      </div>
+      <div class="sub">
+        <label><input type="checkbox" id="refreshTs" checked> Refresh timestamp field:</label>
+        <input type="text" id="tsField" value="timestamp" style="width:130px">
+      </div>
+      <div class="hint">Payloads are emitted verbatim (only the timestamp field is refreshed, if enabled).
+        Rate, start/stop and burst still apply.</div>
+      <div class="bypass-note">⚠ Custom mode is ON — Tags, Level distribution and Scenarios above are bypassed.</div>
     </div>
 
     <div class="btn-row">
@@ -179,6 +220,36 @@ async function loadConfig() {
       <span><span class="name">${name}</span><br><span class="meta">${desc}</span></span>`;
     $('scenarios').appendChild(lbl);
   });
+
+  // custom payload
+  $('useCustom').checked = c.mode === 'custom';
+  if (c.custom_payloads && c.custom_payloads.length) {
+    $('customPayload').value = JSON.stringify(c.custom_payloads, null, 2);
+  }
+  document.querySelector(`input[name=order][value="${c.custom_order}"]`).checked = true;
+  $('refreshTs').checked = c.custom_refresh_ts;
+  $('tsField').value = c.custom_ts_field;
+  syncCustomUI();
+  validatePayload();
+}
+
+function syncCustomUI() {
+  $('customPanel').classList.toggle('custom-on', $('useCustom').checked);
+}
+
+let validateTimer = null;
+async function validatePayload() {
+  const raw = $('customPayload').value.trim();
+  const el = $('validMsg');
+  if (!raw) { el.textContent = ''; el.className = 'valid-msg'; return; }
+  try {
+    const r = await fetch('/api/validate', { method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ custom_payloads: raw }) });
+    const d = await r.json();
+    if (d.valid) { el.textContent = `✓ ${d.count} payload(s) parsed`; el.className = 'valid-msg ok'; }
+    else { el.textContent = '✗ ' + d.error; el.className = 'valid-msg err'; }
+  } catch (e) { /* ignore */ }
 }
 
 function gather() {
@@ -194,25 +265,42 @@ function gather() {
   return {
     service: $('service').value, env: $('env').value, hostname: $('hostname').value,
     rate_per_sec: Number($('rate').value), tags, level_weights: weights, scenarios,
+    mode: $('useCustom').checked ? 'custom' : 'auto',
+    custom_payloads: $('customPayload').value,
+    custom_order: document.querySelector('input[name=order]:checked').value,
+    custom_refresh_ts: $('refreshTs').checked,
+    custom_ts_field: $('tsField').value || 'timestamp',
   };
 }
 
 async function apply(extra = {}) {
   const body = { ...gather(), ...extra };
-  await fetch('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify(body) });
+  const res = await fetch('/api/config', { method: 'POST',
+    headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  if (!res.ok) {
+    const e = await res.json().catch(() => ({}));
+    flash('Error: ' + (e.error || 'invalid payload'), true);
+    return false;
+  }
   flash('Settings applied');
+  return true;
 }
-function flash(msg) {
-  $('saveHint').textContent = msg + ' ✓';
-  setTimeout(() => $('saveHint').textContent = '', 1800);
+function flash(msg, isErr) {
+  $('saveHint').textContent = isErr ? msg : msg + ' ✓';
+  $('saveHint').style.color = isErr ? 'var(--error)' : 'var(--muted)';
+  setTimeout(() => $('saveHint').textContent = '', 2400);
 }
+
+$('useCustom').addEventListener('change', syncCustomUI);
+$('customPayload').addEventListener('input', () => {
+  clearTimeout(validateTimer); validateTimer = setTimeout(validatePayload, 350);
+});
 
 $('applyBtn').onclick = () => apply();
 $('startBtn').onclick = () => apply({ enabled: true });
 $('stopBtn').onclick = () => apply({ enabled: false });
 $('burstBtn').onclick = async () => {
-  await apply();
+  if (!(await apply())) return;
   await fetch('/api/burst', { method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({ count: 100 }) });
   flash('Burst of 100 sent');
