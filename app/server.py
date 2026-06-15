@@ -9,6 +9,7 @@ from flask import Flask, Response, jsonify, render_template, request
 import destination as dest
 from generator import Config, GeneratorThread, LEVELS
 from scenarios import SCENARIO_META
+from templating import has_tokens, quote_bare_tokens
 
 
 def split_raw(text, separator="newline"):
@@ -38,6 +39,11 @@ def parse_payloads(raw):
     text = raw.strip()
     if not text:
         return [], None
+
+    # Quote bare `{{tokens}}` so unquoted native-typed values parse as JSON;
+    # they stay whole-token strings and recover their native type on emit.
+    if has_tokens(text):
+        text = quote_bare_tokens(text)
 
     # Try whole-document JSON first (object or array).
     try:
